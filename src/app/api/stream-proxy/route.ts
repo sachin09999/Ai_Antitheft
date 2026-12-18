@@ -33,6 +33,8 @@ function createFfmpegMjpegResponse(
     "scale='min(1280,iw)':-2",
     "-f",
     "mpjpeg",
+    "-boundary_tag",
+    "ffmpeg",
     "-q:v",
     "5",
     "-r",
@@ -104,7 +106,7 @@ function createFfmpegMjpegResponse(
   return new Response(body, {
     status: 200,
     headers: {
-      "Content-Type": "multipart/x-mixed-replace; boundary=ffserver",
+      "Content-Type": "multipart/x-mixed-replace; boundary=ffmpeg",
       "Access-Control-Allow-Origin": "*",
       "Cache-Control": "no-store, no-cache, must-revalidate",
     },
