@@ -450,8 +450,8 @@ export function SentinelDashboard() {
         streamMode === "mjpeg" &&
         mjpegImg &&
         mjpegCanvas &&
-        mjpegImg.complete &&
-        mjpegImg.naturalWidth > 0
+        mjpegImg.naturalWidth > 0 &&
+        mjpegImg.naturalHeight > 0
       ) {
         if (
           mjpegCanvas.width !== mjpegImg.naturalWidth ||
