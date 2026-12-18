@@ -16,6 +16,8 @@ import {
   Download,
   AlertCircle,
   Loader2,
+  Globe,
+  RotateCcw,
 } from "lucide-react";
 import { VisionDetectorEngine } from "@/lib/vision/detectorEngine";
 import {
@@ -32,6 +34,7 @@ import {
 import { TopCommandBar } from "./TopCommandBar";
 import { RightIntelPanel } from "./RightIntelPanel";
 import type {
+  CameraMode,
   CameraSource,
   CapturedFace,
   DetectedObject,
@@ -51,6 +54,9 @@ interface FaceTrackRecord {
 export function SentinelDashboard() {
   const engineRef = useRef<VisionDetectorEngine | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const mjpegImgRef = useRef<HTMLImageElement | null>(null);
+  const mjpegCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const ptzCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const simCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const overlayCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -84,6 +90,17 @@ export function SentinelDashboard() {
   const [cameraError, setCameraError] = useState<string | null>(null);
   const [isStreaming, setIsStreaming] = useState<boolean>(false);
   const [streamUrl, setStreamUrl] = useState<string>("");
+  const [cameraMode, setCameraMode] = useState<CameraMode>("static");
+  const [ptz, setPtz] = useState<{ panDeg: number; tiltDeg: number; zoom: number }>({
+    panDeg: 0,
+    tiltDeg: 0,
+    zoom: 1.5,
+  });
+  const panStartRef = useRef<{ x: number; y: number; pan: number; tilt: number } | null>(
+    null
+  );
+  const [streamMode, setStreamMode] = useState<"video" | "mjpeg">("video");
+  const [mjpegSrc, setMjpegSrc] = useState<string>("");
   const [videoFileUrl, setVideoFileUrl] = useState<string | null>(null);
 
   // Detection & Telemetry state
@@ -127,6 +144,10 @@ export function SentinelDashboard() {
   audioEnabledRef.current = audioEnabled;
   const draftZoneRef = useRef(draftZone);
   draftZoneRef.current = draftZone;
+  const cameraModeRef = useRef(cameraMode);
+  cameraModeRef.current = cameraMode;
+  const ptzRef = useRef(ptz);
+  ptzRef.current = ptz;
 
   const persistItem = useCallback(
     (payload: { event?: SecurityEvent; face?: CapturedFace }) => {
@@ -203,9 +224,11 @@ export function SentinelDashboard() {
     setCameraError(null);
 
     if (!navigator.mediaDevices?.getUserMedia) {
-      setCameraError(
-        "Camera API unavailable in this browser context (requires HTTPS or localhost)."
-      );
+      const insecureHint =
+        typeof window !== "undefined" && !window.isSecureContext
+          ? " Browsers block webcam access on remote HTTP IPs. Open via https:// or http://localhost:7878 (SSH tunnel), or use Upload Video / Stream URL."
+          : " Camera API unavailable in this browser context.";
+      setCameraError(insecureHint.trim());
       return;
     }
 
@@ -301,22 +324,45 @@ export function SentinelDashboard() {
     }, 50);
   };
 
-  // Handle stream URL connect
+  // Handle stream URL connect (routes through /api/stream-proxy to avoid CORS)
   const handleConnectStream = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!streamUrl.trim()) return;
+    const raw = streamUrl.trim();
+    if (!raw) return;
     setCameraError(null);
+
+    if (raw.toLowerCase().startsWith("rtsp://")) {
+      setCameraError(
+        "Browsers cannot decode raw rtsp:// streams directly. Use an HTTP/MJPEG/MP4 URL (e.g. from IP Webcam or MediaMTX HLS/HTTP bridge)."
+      );
+      return;
+    }
+
+    const proxiedUrl = `/api/stream-proxy?url=${encodeURIComponent(raw)}`;
+    const looksLikeMjpeg =
+      /mjpg|mjpeg|\/video(\?|$)|\/stream(\?|$)/i.test(raw);
+
+    if (looksLikeMjpeg) {
+      setStreamMode("mjpeg");
+      setMjpegSrc(proxiedUrl);
+      setIsStreaming(true);
+      return;
+    }
+
+    setStreamMode("video");
+    setMjpegSrc("");
     if (videoRef.current) {
       videoRef.current.srcObject = null;
       videoRef.current.crossOrigin = "anonymous";
-      videoRef.current.src = streamUrl.trim();
+      videoRef.current.src = proxiedUrl;
       videoRef.current
         .play()
         .then(() => setIsStreaming(true))
         .catch(() => {
-          setCameraError(
-            "Unable to play stream URL. Ensure it supports CORS and browser video playback (MP4/WebM/HLS)."
-          );
+          // Fallback: try as MJPEG image stream if video element rejects it
+          setStreamMode("mjpeg");
+          setMjpegSrc(proxiedUrl);
+          setIsStreaming(true);
         });
     }
   };
@@ -388,6 +434,8 @@ export function SentinelDashboard() {
       const overlay = overlayCanvasRef.current;
       const engine = engineRef.current;
       const video = videoRef.current;
+      const mjpegImg = mjpegImgRef.current;
+      const mjpegCanvas = mjpegCanvasRef.current;
       const simCanvas = simCanvasRef.current;
 
       let sourceEl: HTMLVideoElement | HTMLCanvasElement | null = null;
@@ -404,6 +452,28 @@ export function SentinelDashboard() {
         srcW = simCanvas.width;
         srcH = simCanvas.height;
       } else if (
+        sourceType === "stream" &&
+        streamMode === "mjpeg" &&
+        mjpegImg &&
+        mjpegCanvas &&
+        mjpegImg.complete &&
+        mjpegImg.naturalWidth > 0
+      ) {
+        if (
+          mjpegCanvas.width !== mjpegImg.naturalWidth ||
+          mjpegCanvas.height !== mjpegImg.naturalHeight
+        ) {
+          mjpegCanvas.width = mjpegImg.naturalWidth;
+          mjpegCanvas.height = mjpegImg.naturalHeight;
+        }
+        const mctx = mjpegCanvas.getContext("2d");
+        if (mctx) {
+          mctx.drawImage(mjpegImg, 0, 0);
+          sourceEl = mjpegCanvas;
+          srcW = mjpegCanvas.width;
+          srcH = mjpegCanvas.height;
+        }
+      } else if (
         video &&
         video.readyState >= 2 &&
         video.videoWidth > 0 &&
@@ -415,6 +485,81 @@ export function SentinelDashboard() {
       }
 
       if (overlay && sourceEl && srcW > 0 && srcH > 0) {
+        // If 360° Cam mode is active, extract a PTZ-dewarped viewport with 360° horizontal wrap
+        if (cameraModeRef.current === "360" && ptzCanvasRef.current) {
+          const ptzCanvas = ptzCanvasRef.current;
+          const outW = 1280;
+          const outH = 720;
+          if (ptzCanvas.width !== outW || ptzCanvas.height !== outH) {
+            ptzCanvas.width = outW;
+            ptzCanvas.height = outH;
+          }
+          const pctx = ptzCanvas.getContext("2d");
+          if (pctx) {
+            const { panDeg, tiltDeg, zoom } = ptzRef.current;
+            const cropW = Math.max(64, srcW / zoom);
+            const cropH = Math.max(64, srcH / zoom);
+
+            // Normalized horizontal center [0..1) from panDeg (-180..180)
+            const normPan = (((panDeg + 180) % 360) + 360) % 360 / 360;
+            const centerX = normPan * srcW;
+            const startX = ((centerX - cropW / 2) % srcW + srcW) % srcW;
+
+            // Vertical center clamped within frame
+            const tiltFrac = 0.5 + tiltDeg / 90;
+            const centerY = Math.max(
+              cropH / 2,
+              Math.min(srcH - cropH / 2, tiltFrac * srcH)
+            );
+            const startY = Math.max(0, centerY - cropH / 2);
+
+            pctx.clearRect(0, 0, outW, outH);
+            if (startX + cropW <= srcW) {
+              pctx.drawImage(
+                sourceEl,
+                startX,
+                startY,
+                cropW,
+                cropH,
+                0,
+                0,
+                outW,
+                outH
+              );
+            } else {
+              // Wrap seamlessly across the 360° seam
+              const firstPartW = srcW - startX;
+              const secondPartW = cropW - firstPartW;
+              const firstOutW = Math.round((firstPartW / cropW) * outW);
+              pctx.drawImage(
+                sourceEl,
+                startX,
+                startY,
+                firstPartW,
+                cropH,
+                0,
+                0,
+                firstOutW,
+                outH
+              );
+              pctx.drawImage(
+                sourceEl,
+                0,
+                startY,
+                secondPartW,
+                cropH,
+                firstOutW,
+                0,
+                outW - firstOutW,
+                outH
+              );
+            }
+            sourceEl = ptzCanvas;
+            srcW = outW;
+            srcH = outH;
+          }
+        }
+
         if (overlay.width !== srcW || overlay.height !== srcH) {
           overlay.width = srcW;
           overlay.height = srcH;
@@ -612,7 +757,7 @@ export function SentinelDashboard() {
       active = false;
       if (rafRef.current !== null) cancelAnimationFrame(rafRef.current);
     };
-  }, [sourceType, drawSimulationFrame, persistItem]);
+  }, [sourceType, streamMode, drawSimulationFrame, persistItem]);
 
   // Zone Drawing Handlers
   const getNormalizedCoords = (
@@ -629,27 +774,55 @@ export function SentinelDashboard() {
   };
 
   const handleCanvasMouseDown = (e: React.MouseEvent<HTMLCanvasElement>) => {
-    if (!isDrawingZone) return;
-    const pt = getNormalizedCoords(e);
-    if (!pt) return;
-    drawStartRef.current = pt;
-    setDraftZone({ x: pt.x, y: pt.y, width: 0, height: 0 });
+    if (isDrawingZone) {
+      const pt = getNormalizedCoords(e);
+      if (!pt) return;
+      drawStartRef.current = pt;
+      setDraftZone({ x: pt.x, y: pt.y, width: 0, height: 0 });
+      return;
+    }
+    if (cameraMode === "360") {
+      panStartRef.current = {
+        x: e.clientX,
+        y: e.clientY,
+        pan: ptz.panDeg,
+        tilt: ptz.tiltDeg,
+      };
+    }
   };
 
   const handleCanvasMouseMove = (e: React.MouseEvent<HTMLCanvasElement>) => {
-    if (!isDrawingZone || !drawStartRef.current) return;
-    const pt = getNormalizedCoords(e);
-    if (!pt) return;
-    const start = drawStartRef.current;
-    setDraftZone({
-      x: Math.min(start.x, pt.x),
-      y: Math.min(start.y, pt.y),
-      width: Math.abs(pt.x - start.x),
-      height: Math.abs(pt.y - start.y),
-    });
+    if (isDrawingZone && drawStartRef.current) {
+      const pt = getNormalizedCoords(e);
+      if (!pt) return;
+      const start = drawStartRef.current;
+      setDraftZone({
+        x: Math.min(start.x, pt.x),
+        y: Math.min(start.y, pt.y),
+        width: Math.abs(pt.x - start.x),
+        height: Math.abs(pt.y - start.y),
+      });
+      return;
+    }
+    if (cameraMode === "360" && panStartRef.current) {
+      const dx = e.clientX - panStartRef.current.x;
+      const dy = e.clientY - panStartRef.current.y;
+      setPtz((prev) => ({
+        ...prev,
+        panDeg: Math.round(
+          ((((panStartRef.current!.pan - dx * 0.35 + 180) % 360) + 360) % 360) -
+            180
+        ),
+        tiltDeg: Math.max(
+          -45,
+          Math.min(45, Math.round(panStartRef.current!.tilt - dy * 0.2))
+        ),
+      }));
+    }
   };
 
   const handleCanvasMouseUp = () => {
+    panStartRef.current = null;
     if (!isDrawingZone || !draftZone) return;
     if (draftZone.width > 0.04 && draftZone.height > 0.04) {
       const newZone: RestrictedZone = {
@@ -665,10 +838,27 @@ export function SentinelDashboard() {
     setIsDrawingZone(false);
   };
 
+  const handleCanvasWheel = (e: React.WheelEvent<HTMLCanvasElement>) => {
+    if (cameraMode !== "360") return;
+    e.preventDefault();
+    setPtz((prev) => ({
+      ...prev,
+      zoom: Number(
+        Math.max(1.0, Math.min(3.0, prev.zoom - e.deltaY * 0.0015)).toFixed(2)
+      ),
+    }));
+  };
+
   const handleManualSnapshot = () => {
     const overlay = overlayCanvasRef.current;
     const sourceEl =
-      sourceType === "simulation" ? simCanvasRef.current : videoRef.current;
+      cameraMode === "360"
+        ? ptzCanvasRef.current
+        : sourceType === "simulation"
+          ? simCanvasRef.current
+          : sourceType === "stream" && streamMode === "mjpeg"
+            ? mjpegCanvasRef.current
+            : videoRef.current;
     if (!overlay || !sourceEl) return;
 
     const snap = captureCompositeSnapshot(
@@ -789,34 +979,62 @@ export function SentinelDashboard() {
               </button>
             </div>
 
-            {/* Camera Device & Resolution */}
-            {sourceType === "webcam" && (
-              <div className="flex items-center gap-2">
-                {cameras.length > 0 && (
-                  <select
-                    value={selectedCameraId}
-                    onChange={(e) => setSelectedCameraId(e.target.value)}
-                    className="max-w-[170px] rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1 text-xs text-slate-200 outline-none focus:border-cyan-500"
-                  >
-                    {cameras.map((cam, i) => (
-                      <option key={cam.deviceId} value={cam.deviceId}>
-                        {cam.label || `Camera ${i + 1}`}
-                      </option>
-                    ))}
-                  </select>
-                )}
-                <select
-                  value={resolution}
-                  onChange={(e) =>
-                    setResolution(e.target.value as "720p" | "1080p")
-                  }
-                  className="rounded-lg border border-slate-700 bg-slate-950 px-2 py-1 font-mono text-xs text-slate-200 outline-none focus:border-cyan-500"
+            {/* Camera Optics Mode (Static vs 360°) & Device Selector */}
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="flex items-center rounded-xl border border-slate-800 bg-slate-950/80 p-0.5">
+                <button
+                  type="button"
+                  onClick={() => setCameraMode("static")}
+                  className={`rounded-lg px-2.5 py-1 text-xs font-semibold transition ${
+                    cameraMode === "static"
+                      ? "bg-slate-800 text-white shadow"
+                      : "text-slate-400 hover:text-slate-200"
+                  }`}
                 >
-                  <option value="720p">720p</option>
-                  <option value="1080p">1080p</option>
-                </select>
+                  Static Cam
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setCameraMode("360")}
+                  className={`flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-semibold transition ${
+                    cameraMode === "360"
+                      ? "bg-cyan-500/20 text-cyan-300 shadow"
+                      : "text-slate-400 hover:text-slate-200"
+                  }`}
+                >
+                  <Globe className="h-3 w-3" />
+                  360° Cam
+                </button>
               </div>
-            )}
+
+              {sourceType === "webcam" && (
+                <>
+                  {cameras.length > 0 && (
+                    <select
+                      value={selectedCameraId}
+                      onChange={(e) => setSelectedCameraId(e.target.value)}
+                      className="max-w-[170px] rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1 text-xs text-slate-200 outline-none focus:border-cyan-500"
+                    >
+                      {cameras.map((cam, i) => (
+                        <option key={cam.deviceId} value={cam.deviceId}>
+                          {cam.label || `Camera ${i + 1}`}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                  <select
+                    value={resolution}
+                    onChange={(e) =>
+                      setResolution(e.target.value as "720p" | "1080p")
+                    }
+                    className="rounded-lg border border-slate-700 bg-slate-950 px-2 py-1 font-mono text-xs text-slate-200 outline-none focus:border-cyan-500"
+                  >
+                    <option value="720p">720p</option>
+                    <option value="1080p">1080p</option>
+                  </select>
+                </>
+              )}
+            </div>
           </div>
 
           {/* Stream URL input bar */}
@@ -852,15 +1070,54 @@ export function SentinelDashboard() {
               playsInline
               muted
               className={`h-full w-full object-contain ${
-                sourceType === "simulation" ? "hidden" : "block"
+                cameraMode === "360" ||
+                sourceType === "simulation" ||
+                (sourceType === "stream" && streamMode === "mjpeg")
+                  ? "hidden"
+                  : "block"
               }`}
             />
+
+            {/* MJPEG IP Camera Stream Elements */}
+            {sourceType === "stream" && streamMode === "mjpeg" && mjpegSrc && (
+              <>
+                <img
+                  ref={mjpegImgRef}
+                  src={mjpegSrc}
+                  alt="Live IP Camera Stream"
+                  crossOrigin="anonymous"
+                  onError={() => {
+                    setCameraError(
+                      "Unable to load stream URL. Verify the camera URL is reachable from the server and outputs MP4, WebM, or MJPEG."
+                    );
+                    setIsStreaming(false);
+                  }}
+                  className="hidden"
+                />
+                <canvas
+                  ref={mjpegCanvasRef}
+                  className={`h-full w-full object-contain ${
+                    cameraMode === "360" ? "hidden" : "block"
+                  }`}
+                />
+              </>
+            )}
 
             {/* Simulation Canvas */}
             <canvas
               ref={simCanvasRef}
               className={`h-full w-full object-contain ${
-                sourceType === "simulation" ? "block" : "hidden"
+                sourceType === "simulation" && cameraMode !== "360"
+                  ? "block"
+                  : "hidden"
+              }`}
+            />
+
+            {/* 360° PTZ Dewarp Canvas */}
+            <canvas
+              ref={ptzCanvasRef}
+              className={`h-full w-full object-contain ${
+                cameraMode === "360" ? "block" : "hidden"
               }`}
             />
 
@@ -870,8 +1127,16 @@ export function SentinelDashboard() {
               onMouseDown={handleCanvasMouseDown}
               onMouseMove={handleCanvasMouseMove}
               onMouseUp={handleCanvasMouseUp}
+              onMouseLeave={() => {
+                panStartRef.current = null;
+              }}
+              onWheel={handleCanvasWheel}
               className={`absolute inset-0 h-full w-full object-contain ${
-                isDrawingZone ? "cursor-crosshair" : "pointer-events-none"
+                isDrawingZone
+                  ? "cursor-crosshair"
+                  : cameraMode === "360"
+                    ? "cursor-grab active:cursor-grabbing"
+                    : "pointer-events-none"
               }`}
             />
 
@@ -958,6 +1223,69 @@ export function SentinelDashboard() {
               </div>
             )}
           </div>
+
+          {/* 360° PTZ Controls Bar */}
+          {cameraMode === "360" && (
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-cyan-500/30 bg-slate-900/75 px-3.5 py-2 backdrop-blur-xl">
+              <div className="flex items-center gap-2 font-mono text-xs text-cyan-300">
+                <Globe className="h-3.5 w-3.5" />
+                <span>360° PTZ</span>
+                <span className="text-slate-400">
+                  PAN {ptz.panDeg}° · TILT {ptz.tiltDeg}° · {ptz.zoom.toFixed(1)}x
+                </span>
+              </div>
+              <div className="flex flex-wrap items-center gap-3">
+                <label className="flex items-center gap-1.5 font-mono text-[11px] text-slate-300">
+                  PAN
+                  <input
+                    type="range"
+                    min={-180}
+                    max={180}
+                    value={ptz.panDeg}
+                    onChange={(e) =>
+                      setPtz((p) => ({ ...p, panDeg: Number(e.target.value) }))
+                    }
+                    className="h-1 w-24 cursor-pointer accent-cyan-400"
+                  />
+                </label>
+                <label className="flex items-center gap-1.5 font-mono text-[11px] text-slate-300">
+                  TILT
+                  <input
+                    type="range"
+                    min={-45}
+                    max={45}
+                    value={ptz.tiltDeg}
+                    onChange={(e) =>
+                      setPtz((p) => ({ ...p, tiltDeg: Number(e.target.value) }))
+                    }
+                    className="h-1 w-20 cursor-pointer accent-cyan-400"
+                  />
+                </label>
+                <label className="flex items-center gap-1.5 font-mono text-[11px] text-slate-300">
+                  ZOOM
+                  <input
+                    type="range"
+                    min={1}
+                    max={3}
+                    step={0.1}
+                    value={ptz.zoom}
+                    onChange={(e) =>
+                      setPtz((p) => ({ ...p, zoom: Number(e.target.value) }))
+                    }
+                    className="h-1 w-20 cursor-pointer accent-cyan-400"
+                  />
+                </label>
+                <button
+                  type="button"
+                  onClick={() => setPtz({ panDeg: 0, tiltDeg: 0, zoom: 1.5 })}
+                  className="flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800 px-2 py-1 font-mono text-[11px] text-slate-200 hover:text-cyan-300"
+                >
+                  <RotateCcw className="h-3 w-3" />
+                  Reset
+                </button>
+              </div>
+            </div>
+          )}
 
           {/* Bottom Viewport Action Bar */}
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-slate-800/90 bg-slate-900/60 px-3.5 py-2.5 backdrop-blur-xl">

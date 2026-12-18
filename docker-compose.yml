@@ -5,10 +5,11 @@ services:
       dockerfile: Dockerfile
     container_name: aegis-sentinel-ai
     ports:
-      - "3000:3000"
+      - "7878:7878"
     volumes:
       - ./data:/app/data
     environment:
       - NODE_ENV=production
+      - PORT=7878
     restart: unless-stopped
 

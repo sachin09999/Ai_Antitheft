@@ -11,6 +11,8 @@ export type ModelProfile = "precision" | "turbo";
 
 export type CameraSource = "webcam" | "video" | "simulation" | "stream";
 
+export type CameraMode = "static" | "360";
+
 export interface NormalizedBBox {
   /** Left edge in normalized [0..1] coordinates */
   x: number;
