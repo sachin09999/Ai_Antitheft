@@ -23,17 +23,25 @@ function createFfmpegMjpegResponse(
     "-i",
     streamUrl,
     "-an",
+    "-vf",
+    "scale='min(1280,iw)':-2",
     "-f",
     "mpjpeg",
     "-q:v",
-    "4",
+    "5",
     "-r",
     "15",
+    "-flush_packets",
+    "1",
     "pipe:1"
   );
 
   const ffmpeg = spawn("ffmpeg", args, {
     stdio: ["ignore", "pipe", "pipe"],
+  });
+
+  ffmpeg.stderr.on("data", (chunk: Buffer) => {
+    console.error(`[stream-proxy ffmpeg] ${chunk.toString().trim()}`);
   });
 
   let closed = false;

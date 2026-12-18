@@ -104,18 +104,27 @@ export class VisionDetectorEngine {
 
     this.dispose();
 
-    try {
-      const { objDet, faceDet } = await tryLoad("GPU");
-      this.objectDetector = objDet;
-      this.faceDetector = faceDet;
-      this.delegate = "GPU";
-    } catch {
-      const { objDet, faceDet } = await tryLoad("CPU");
-      this.objectDetector = objDet;
-      this.faceDetector = faceDet;
-      this.delegate = "CPU";
+    const supportsWebGL2 =
+      typeof document !== "undefined" &&
+      Boolean(document.createElement("canvas").getContext("webgl2"));
+
+    if (supportsWebGL2) {
+      try {
+        const { objDet, faceDet } = await tryLoad("GPU");
+        this.objectDetector = objDet;
+        this.faceDetector = faceDet;
+        this.delegate = "GPU";
+        this.initialized = true;
+        return;
+      } catch {
+        // Fallback to CPU delegate below
+      }
     }
 
+    const { objDet, faceDet } = await tryLoad("CPU");
+    this.objectDetector = objDet;
+    this.faceDetector = faceDet;
+    this.delegate = "CPU";
     this.initialized = true;
   }
 
