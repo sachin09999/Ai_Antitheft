@@ -8,15 +8,21 @@ function createFfmpegMjpegResponse(
 ): Response {
   const args: string[] = [
     "-loglevel",
-    "error",
+    "warning",
     "-fflags",
     "nobuffer",
     "-flags",
     "low_delay",
+    "-analyzeduration",
+    "1000000",
+    "-probesize",
+    "1000000",
   ];
 
   if (protocol === "rtsp:") {
     args.push("-rtsp_transport", "tcp");
+  } else if (protocol === "rtmp:" || protocol === "rtmps:") {
+    args.push("-rtmp_live", "live");
   }
 
   args.push(

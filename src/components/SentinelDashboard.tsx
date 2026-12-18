@@ -1086,7 +1086,7 @@ export function SentinelDashboard() {
                     );
                     setIsStreaming(false);
                   }}
-                  className="pointer-events-none absolute h-px w-px opacity-0"
+                  className="pointer-events-none absolute inset-0 h-full w-full object-contain opacity-0"
                 />
                 <canvas
                   ref={mjpegCanvasRef}
