@@ -22,7 +22,8 @@ ENV NEXT_TELEMETRY_DISABLED=1
 ENV PORT=7878
 ENV HOSTNAME="0.0.0.0"
 
-RUN addgroup --system --gid 1001 nodejs && \
+RUN apk add --no-cache ffmpeg && \
+    addgroup --system --gid 1001 nodejs && \
     adduser --system --uid 1001 nextjs && \
     mkdir -p /app/data && \
     chown -R nextjs:nodejs /app/data

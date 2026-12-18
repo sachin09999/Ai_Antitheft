@@ -324,25 +324,19 @@ export function SentinelDashboard() {
     }, 50);
   };
 
-  // Handle stream URL connect (routes through /api/stream-proxy to avoid CORS)
+  // Handle stream URL connect (routes through /api/stream-proxy for CORS + RTMP/RTSP FFmpeg transcoding)
   const handleConnectStream = (e: React.FormEvent) => {
     e.preventDefault();
     const raw = streamUrl.trim();
     if (!raw) return;
     setCameraError(null);
 
-    if (raw.toLowerCase().startsWith("rtsp://")) {
-      setCameraError(
-        "Browsers cannot decode raw rtsp:// streams directly. Use an HTTP/MJPEG/MP4 URL (e.g. from IP Webcam or MediaMTX HLS/HTTP bridge)."
-      );
-      return;
-    }
-
     const proxiedUrl = `/api/stream-proxy?url=${encodeURIComponent(raw)}`;
-    const looksLikeMjpeg =
+    const isTranscodedOrMjpeg =
+      /^(rtmp|rtmps|rtsp):\/\//i.test(raw) ||
       /mjpg|mjpeg|\/video(\?|$)|\/stream(\?|$)/i.test(raw);
 
-    if (looksLikeMjpeg) {
+    if (isTranscodedOrMjpeg) {
       setStreamMode("mjpeg");
       setMjpegSrc(proxiedUrl);
       setIsStreaming(true);
@@ -1047,7 +1041,7 @@ export function SentinelDashboard() {
                 type="url"
                 value={streamUrl}
                 onChange={(e) => setStreamUrl(e.target.value)}
-                placeholder="https://example.com/security-feed.mp4"
+                placeholder="rtmp://10.10.14.51:1935/Terrace_CAM_30 or rtsp://... or https://..."
                 className="flex-1 rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-white placeholder:text-slate-500 focus:border-cyan-500 focus:outline-none"
               />
               <button

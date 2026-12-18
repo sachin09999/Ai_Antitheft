@@ -1,4 +1,101 @@
 import { NextRequest } from "next/server";
+import { spawn } from "node:child_process";
+
+function createFfmpegMjpegResponse(
+  streamUrl: string,
+  protocol: string,
+  signal: AbortSignal
+): Response {
+  const args: string[] = [
+    "-loglevel",
+    "error",
+    "-fflags",
+    "nobuffer",
+    "-flags",
+    "low_delay",
+  ];
+
+  if (protocol === "rtsp:") {
+    args.push("-rtsp_transport", "tcp");
+  }
+
+  args.push(
+    "-i",
+    streamUrl,
+    "-an",
+    "-f",
+    "mpjpeg",
+    "-q:v",
+    "4",
+    "-r",
+    "15",
+    "pipe:1"
+  );
+
+  const ffmpeg = spawn("ffmpeg", args, {
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+
+  let closed = false;
+  const cleanup = () => {
+    if (closed) return;
+    closed = true;
+    try {
+      ffmpeg.kill("SIGKILL");
+    } catch {
+      // Ignore if already exited
+    }
+  };
+
+  signal.addEventListener("abort", cleanup, { once: true });
+
+  const body = new ReadableStream<Uint8Array>({
+    start(controller) {
+      ffmpeg.stdout.on("data", (chunk: Buffer) => {
+        if (!closed) {
+          controller.enqueue(new Uint8Array(chunk));
+        }
+      });
+
+      ffmpeg.stdout.on("end", () => {
+        if (!closed) {
+          closed = true;
+          controller.close();
+        }
+      });
+
+      ffmpeg.on("error", (err) => {
+        if (!closed) {
+          closed = true;
+          controller.error(err);
+        }
+      });
+
+      ffmpeg.on("close", () => {
+        if (!closed) {
+          closed = true;
+          try {
+            controller.close();
+          } catch {
+            // Already closed
+          }
+        }
+      });
+    },
+    cancel() {
+      cleanup();
+    },
+  });
+
+  return new Response(body, {
+    status: 200,
+    headers: {
+      "Content-Type": "multipart/x-mixed-replace; boundary=ffserver",
+      "Access-Control-Allow-Origin": "*",
+      "Cache-Control": "no-store, no-cache, must-revalidate",
+    },
+  });
+}
 
 export async function GET(req: NextRequest) {
   const target = req.nextUrl.searchParams.get("url");
@@ -13,9 +110,21 @@ export async function GET(req: NextRequest) {
     return new Response("Invalid URL", { status: 400 });
   }
 
+  if (
+    parsed.protocol === "rtmp:" ||
+    parsed.protocol === "rtmps:" ||
+    parsed.protocol === "rtsp:"
+  ) {
+    return createFfmpegMjpegResponse(
+      parsed.toString(),
+      parsed.protocol,
+      req.signal
+    );
+  }
+
   if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
     return new Response(
-      "Only http:// and https:// stream URLs are supported by the browser proxy. For rtsp:// cameras, use an HTTP/MJPEG/HLS bridge.",
+      "Supported protocols: http://, https://, rtmp://, rtmps://, rtsp://",
       { status: 400 }
     );
   }
